@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+    <h1>Publicación no encontrada</h1>
+    <p>
+        La publicación que intentas ver ya no existe
+        o fue eliminada (ID: {{ post_id }}).
+    </p>
+    <a href="{{ url_for('index') }}" class="btn-secondary">
+        ← Volver al inicio
+    </a>
+</div>
+{% endblock %}

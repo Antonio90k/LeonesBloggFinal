@@ -93,6 +93,72 @@
                     </span>
                     · {{ post.created_at }}
                 </p>
+                {% if post.media and post.media|length > 0 %}
+<div class="post-gallery" data-gallery="{{ post.id }}">
+    
+    {% if post.media|length > 1 %}
+    <button class="gallery-btn prev" data-prev="{{ post.id }}">‹</button>
+    <button class="gallery-btn next" data-next="{{ post.id }}">›</button>
+    {% endif %}
+
+    <div class="gallery-inner">
+        {% for file in post.media %}
+            {% if file.endswith('.mp4') or file.endswith('.webm') or file.endswith('.ogg') %}
+                <video class="gallery-item"
+                       data-media-post="{{ post.id }}"
+                       src="{{ url_for('static', filename='uploads/' ~ file) }}"
+                       controls></video>
+            {% else %}
+                <img class="gallery-item"
+                     data-media-post="{{ post.id }}"
+                     src="{{ url_for('static', filename='uploads/' ~ file) }}">
+            {% endif %}
+        {% endfor %}
+    </div>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const form = document.querySelector(".new-post-form");
+
+    if (!form) return;
+
+    form.addEventListener("submit", async (e) => {
+        e.preventDefault(); // evita recargar la página
+
+        const formData = new FormData(form);
+
+        try {
+            const res = await fetch(form.action, {
+                method: "POST",
+                body: formData
+            });
+
+            const data = await res.json();
+
+            if (data.status === "ok") {
+                // Mostrar notificación de éxito
+                if (typeof showToast === "function") {
+                    showToast({ type: "post_ok" });
+                }
+
+                // Limpiar formulario
+                form.reset();
+
+                // Ocultar preview si tenía imágenes
+                const preview = document.getElementById("media-preview");
+                if (preview) preview.style.display = "none";
+            }
+
+        } catch (err) {
+            console.error(err);
+            alert("Error al publicar.");
+        }
+    });
+});
+</script>
+
+</div>
+{% endif %}
+
             </header>
 
             <div class="post-text-body">
@@ -713,6 +779,68 @@ modalBackdrop.addEventListener("click", closeMediaModal);
 document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeMediaModal();
 });
+/* ============ CARRUSEL PARA POSTS PUBLICADOS ============ */
+(function () {
+    const galleries = document.querySelectorAll(".post-gallery");
+
+    galleries.forEach(gallery => {
+        const postId = gallery.dataset.gallery;
+        const inner = gallery.querySelector(".gallery-inner");
+        const items = gallery.querySelectorAll(".gallery-item");
+
+        let index = 0;
+
+        function update() {
+            inner.style.transform = `translateX(${-index * 100}%)`;
+        }
+
+        const prev = gallery.querySelector(`[data-prev='${postId}']`);
+        const next = gallery.querySelector(`[data-next='${postId}']`);
+
+        if (prev) {
+            prev.addEventListener("click", () => {
+                index = (index - 1 + items.length) % items.length;
+                update();
+            });
+        }
+
+        if (next) {
+            next.addEventListener("click", () => {
+                index = (index + 1) % items.length;
+                update();
+            });
+        }
+
+        /* ABRIR MODAL AL HACER CLICK */
+        items.forEach(item => {
+            item.addEventListener("click", () => {
+                const modal = document.getElementById("media-modal");
+                const modalBody = modal.querySelector(".media-modal-body");
+                modal.classList.remove("hidden");
+                modalBody.innerHTML = "";
+
+                if (item.tagName === "VIDEO") {
+                    const v = document.createElement("video");
+                    v.src = item.src;
+                    v.controls = true;
+                    modalBody.appendChild(v);
+                } else {
+                    const img = document.createElement("img");
+                    img.src = item.src;
+                    modalBody.appendChild(img);
+                }
+            });
+        });
+    });
+
+    /* Cerrar modal */
+    document.querySelector(".media-modal-close").onclick = () =>
+        document.getElementById("media-modal").classList.add("hidden");
+
+    document.querySelector(".media-modal-backdrop").onclick = () =>
+        document.getElementById("media-modal").classList.add("hidden");
+})();
+
 </script>
 
 {% endblock %}

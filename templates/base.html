@@ -3,48 +3,46 @@
 <head>
     <meta charset="utf-8">
     <title>LeonesBlogg</title>
-    <!-- Esto sí puede usar url_for porque 'static' siempre existe -->
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
 
 <body
     {% if user %}data-user-id="{{ user.id }}"{% endif %}
-    data-notif-url="/api/notifications/new"
->
+    data-notif-url="/api/notifications/new">
+
 <nav class="navbar">
     <div class="nav-left">
-        <!-- Inicio -->
         <a href="/" class="brand">LeonesBlogg</a>
 
-        <!-- Buscador -->
         <form action="/search" method="get" class="nav-search">
             <input type="text" name="q" placeholder="Buscar... (#tag, @user, texto)">
         </form>
     </div>
 
     <div class="nav-right">
+
         {% if user and admin_allowed %}
-            <!-- Panel de admin -->
             <a href="/admin/dashboard" class="nav-icon">⚙ Panel</a>
         {% endif %}
 
         {% if user %}
-            <!-- Campanita de notificaciones -->
-            <a href="/notifications" class="nav-icon" id="notif-icon">
-                🔔
-                {% if notifications_count > 0 %}
-                    <span class="badge">{{ notifications_count }}</span>
-                {% endif %}
-            </a>
+        <!-- 🔔 CAMPANITA -->
+        <a href="/notifications" class="nav-icon" id="notif-icon" style="position:relative;">
+            🔔
+            <span id="notif-badge"
+                  class="notif-badge"
+                  {% if notifications_count == 0 %}style="display:none;"{% endif %}>
+                {{ notifications_count if notifications_count < 100 else "99+" }}
+            </span>
+        </a>
 
-            <span class="nav-user">Hola, {{ user.username }}</span>
-            <!-- Perfil del usuario logueado -->
-            <a href="/profile/{{ user.username }}">Mi perfil</a>
-            <!-- Logout SIN url_for para evitar el BuildError -->
-            <a href="/logout">Cerrar sesión</a>
+        <span class="nav-user">Hola, {{ user.username }}</span>
+        <a href="/profile/{{ user.username }}">Mi perfil</a>
+        <a href="/logout">Cerrar sesión</a>
+
         {% else %}
-            <a href="/login">Iniciar sesión</a>
-            <a href="/register">Registrarse</a>
+        <a href="/login">Iniciar sesión</a>
+        <a href="/register">Registrarse</a>
         {% endif %}
     </div>
 </nav>
@@ -53,28 +51,60 @@
     {% block content %}{% endblock %}
 </main>
 
-<!-- contenedor para toasts flotantes -->
 <div id="toast-container"></div>
 
-<script>
-// URL del API de notificaciones viene en un data-* del <body>
-const notifUrl = document.body.dataset.notifUrl || null;
+<!-- 🔊 SONIDO NOTIFICACIONES -->
+<audio id="notif-sound" src="{{ url_for('static', filename='sounds/notify.mp3') }}"></audio>
 
-// Llama al API de notificaciones nuevas (para los toasts)
-async function pollNotifications() {
-    if (!notifUrl) return;
-    try {
-        const res = await fetch(notifUrl, { cache: "no-store" });
-        if (!res.ok) return;
-        const items = await res.json();
-        if (!Array.isArray(items)) return;
-        items.forEach(showToast);
-    } catch (e) {
-        console.error(e);
+<script>
+// ===============================================
+// FUNCIONES PARA NOTIFICACIONES
+// ===============================================
+
+const notifUrl = document.body.dataset.notifUrl || null;
+let lastNotifCount = 0;
+
+function updateNotifBadge(count) {
+    const badge = document.getElementById("notif-badge");
+    if (!badge) return;
+
+    if (count > 0) {
+        badge.style.display = "inline-block";
+        badge.textContent = count > 99 ? "99+" : count;
+    } else {
+        badge.style.display = "none";
     }
 }
 
-// Muestra un toast flotante
+async function pollNotifications() {
+    if (!notifUrl) return;
+
+    try {
+        const res = await fetch(notifUrl, { cache: "no-store" });
+        if (!res.ok) return;
+
+        const items = await res.json();
+        if (!Array.isArray(items)) return;
+
+        // reproducir sonido si crecen
+        if (items.length > lastNotifCount) {
+            document.getElementById("notif-sound").play().catch(() => {});
+        }
+        lastNotifCount = items.length;
+
+        updateNotifBadge(items.length);
+
+        items.forEach(showToast);
+
+    } catch (err) {
+        console.error(err);
+    }
+}
+
+// ===============================================
+// TOASTS
+// ===============================================
+
 function showToast(n) {
     const box = document.createElement("div");
     box.className = "toast";
@@ -83,18 +113,18 @@ function showToast(n) {
     let text = "";
 
     if (n.type === "reaction") {
-        text = (data.from_user || "Alguien") +
-               " reaccionó a tu publicación (" +
-               (data.reaction_type || "") + ")";
-    } else if (n.type === "comment") {
-        text = (data.from_user || "Alguien") +
-               " comentó tu publicación: \"" +
-               (data.excerpt || "") + "\"";
-    } else if (n.type === "reply") {
-        text = (data.from_user || "Alguien") +
-               " respondió tu comentario: \"" +
-               (data.excerpt || "") + "\"";
-    } else {
+        text = `${data.from_user || "Alguien"} reaccionó (${data.reaction_type})`;
+    }
+    else if (n.type === "comment") {
+        text = `${data.from_user || "Alguien"} comentó: "${data.excerpt || ""}"`;
+    }
+    else if (n.type === "reply") {
+        text = `${data.from_user || "Alguien"} respondió: "${data.excerpt || ""}"`;
+    }
+    else if (n.type === "post_ok") {
+        text = "✔ Tu publicación se subió correctamente";
+    }
+    else {
         text = "Nueva notificación";
     }
 
@@ -107,17 +137,19 @@ function showToast(n) {
     }, 4000);
 }
 
-// si el body tiene data-user-id, entonces hay usuario logueado
+// ===============================================
+// INICIAR POLL
+// ===============================================
+
 document.addEventListener("DOMContentLoaded", () => {
-    const hasUser = !!document.body.dataset.userId;
-    if (hasUser) {
-        // cada 5s revisa notificaciones nuevas
+    if (document.body.dataset.userId) {
         setInterval(pollNotifications, 5000);
     }
 });
 </script>
 
-<!-- =============== MODAL DE IMAGEN/VIDEO =============== -->
+<!-- =============== MODAL =============== -->
+
 <div id="media-modal" class="media-modal">
     <span class="media-modal-close">&times;</span>
     <div class="media-modal-content">
@@ -127,46 +159,43 @@ document.addEventListener("DOMContentLoaded", () => {
 </div>
 
 <script>
-// ======================= ABRIR IMAGEN / VIDEO =======================
+// ABRIR MEDIA
 document.addEventListener("click", function(e) {
     const el = e.target;
 
-    // Si la clase del elemento corresponde a imagen o video dentro del post
     if (el.classList.contains("post-image") || el.classList.contains("post-video")) {
         const modal = document.getElementById("media-modal");
-        const modalImg = document.getElementById("modal-img");
-        const modalVid = document.getElementById("modal-video");
+        const img = document.getElementById("modal-img");
+        const vid = document.getElementById("modal-video");
 
-        // Reseteamos
-        modalImg.style.display = "none";
-        modalVid.style.display = "none";
+        img.style.display = "none";
+        vid.style.display = "none";
 
         if (el.tagName === "IMG") {
-            modalImg.src = el.src;
-            modalImg.style.display = "block";
-        } else if (el.tagName === "VIDEO") {
-            modalVid.src = el.querySelector("source").src;
-            modalVid.style.display = "block";
+            img.src = el.src;
+            img.style.display = "block";
+        } else {
+            vid.src = el.querySelector("source").src;
+            vid.style.display = "block";
         }
 
         modal.style.display = "flex";
     }
 });
 
-// ======================= CERRAR =======================
-document.querySelector(".media-modal-close").addEventListener("click", () => {
+// CERRAR
+document.querySelector(".media-modal-close").onclick = () => {
     document.getElementById("media-modal").style.display = "none";
     document.getElementById("modal-video").pause();
-});
+};
 
-document.getElementById("media-modal").addEventListener("click", (e) => {
+document.getElementById("media-modal").onclick = (e) => {
     if (e.target.id === "media-modal") {
         document.getElementById("media-modal").style.display = "none";
         document.getElementById("modal-video").pause();
     }
-});
+};
 </script>
-
 
 </body>
 </html>

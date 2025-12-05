@@ -1,40 +1,90 @@
 {% extends "base.html" %}
+
 {% block content %}
-
-<button type="button" class="btn-secondary" onclick="history.back()">
-    ← Volver
-</button>
-
-<h1>Notificaciones</h1>
-
-<section class="notifications">
-    {% for n in notifications %}
-        <article class="card notification-card">
-            <header class="notification-header">
-                <span class="notification-icon">🔔</span>
-                <span class="notification-type">
-                    {{ n.type|capitalize }}
-                </span>
-                <span class="notification-date">
-                    {{ n.created_at }}
-                </span>
-            </header>
-
-            <p class="notification-text">
-                {{ n.text }}
-            </p>
-
-            {% if n.url %}
-            <div class="notification-actions">
-                <a href="{{ n.url }}" class="btn-link">Ver detalle</a>
-            </div>
-            {% endif %}
-        </article>
-    {% else %}
-        <div class="card">
-            <p>No tienes notificaciones.</p>
-        </div>
-    {% endfor %}
+<section class="page-header">
+    <a href="/" class="btn-secondary">← Volver</a>
+    <h1>Notificaciones</h1>
 </section>
 
+{% if notifications and notifications|length > 0 %}
+    <div class="notifications-list">
+        {% for n in notifications %}
+            {% set d = n.data or {} %}
+            {% set from_user = d.from_user if d.from_user is defined and d.from_user else 'Alguien' %}
+
+            <article class="notification-card {% if not n.read %}notification-unread{% endif %}">
+                <div class="notification-main">
+
+                    <div class="notification-icon">🔔</div>
+
+                    <div class="notification-text">
+                        <div class="notification-title">
+                            {# === Mensaje según tipo === #}
+                            {% if n.type == "comment" %}
+                                <strong>{{ from_user }}</strong>
+                                comentó tu publicación:
+                                "{{ d.excerpt or '' }}"
+
+                            {% elif n.type == "reaction" %}
+                                <strong>{{ from_user }}</strong>
+                                reaccionó a tu publicación
+                                {% if d.reaction_type %} ({{ d.reaction_type }}){% endif %}
+
+                            {% elif n.type == "reply" %}
+                                <strong>{{ from_user }}</strong>
+                                respondió tu comentario:
+                                "{{ d.excerpt or '' }}"
+
+                            {% elif n.type == "post_ok" %}
+                                ✔ Tu publicación se subió correctamente.
+
+                            {% elif n.type == "punish_mute" %}
+                                ⚠ Has sido silenciado
+                                {% if d.by_admin %} por {{ d.by_admin }}{% endif %}.
+                                Motivo: "{{ d.reason or 'Incumplimiento de reglas' }}".
+                                {% if d.until %} Hasta: {{ d.until }}{% endif %}
+
+                            {% elif n.type == "punish_ban" %}
+                                ⛔ Has sido baneado
+                                {% if d.by_admin %} por {{ d.by_admin }}{% endif %}.
+                                Motivo: "{{ d.reason or 'Incumplimiento de reglas' }}".
+                                {% if d.until %} Hasta: {{ d.until }}{% endif %}
+
+                            {% elif n.type == "punish_strike" %}
+                                ⚠ Has recibido un strike.
+                                Motivo: "{{ d.reason or 'Incumplimiento de reglas' }}".
+
+                            {% else %}
+                                Nueva notificación.
+                            {% endif %}
+                        </div>
+
+                        <div class="notification-meta">
+                            {{ n.created_at }}
+                            {% if d.post_id %}
+                                ·
+                                <a href="{{ url_for('view_post', post_id=d.post_id) }}"
+                                   class="notif-view-link">
+                                    Ver publicación
+                                </a>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="notification-actions">
+                    <form method="post"
+                          action="{{ url_for('delete_notification', notif_id=n.id) }}"
+                          onsubmit="return confirm('¿Eliminar esta notificación?');">
+                        <button type="submit" class="btn-danger-sm">Eliminar</button>
+                    </form>
+                </div>
+            </article>
+        {% endfor %}
+    </div>
+{% else %}
+    <div class="card">
+        <p>No tienes notificaciones por ahora.</p>
+    </div>
+{% endif %}
 {% endblock %}

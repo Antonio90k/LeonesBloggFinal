@@ -6,15 +6,84 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 from markupsafe import Markup, escape
 import re
+from flask import Flask, request, redirect, render_template, session, url_for, jsonify, abort
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+import secrets
+from datetime import datetime, timezone
+
 
 from db_utils import get_connection, init_db
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
+from datetime import datetime, timedelta, UTC
+
 
 app = Flask(__name__)
 
 # 👉 usa variable de entorno y por defecto “Lenovo”
 app.secret_key = os.environ.get("SECRET_KEY", "Lenovo")
+
+SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
+SMTP_USER = os.environ.get("SMTP_USER", "LeonesBlogg@gmail.com")
+SMTP_PASS = os.environ.get("SMTP_PASS", "zspbehuhmbatucol")
+FROM_EMAIL = SMTP_USER
+BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:5000")
+# en producción pones tu dominio
+def generate_token(n=32):
+    """Token seguro para links (también lo puedes usar para verificación)."""
+    return secrets.token_urlsafe(n)
+
+
+def send_password_reset_email(to_email, username, token):
+    """Envía el correo con el link para cambiar contraseña."""
+    reset_link = f"{BASE_URL}/reset-password/{token}"
+
+    subject = "Recuperación de contraseña - LeonesBlogg"
+
+    text_body = f"""
+Hola {username},
+
+Has solicitado restablecer tu contraseña en LeonesBlogg.
+
+Para cambiarla, entra al siguiente enlace:
+{reset_link}
+
+Si tú no solicitaste este cambio, puedes ignorar este correo.
+
+Saludos,
+LeonesBlogg
+""".strip()
+
+    html_body = f"""
+<p>Hola <strong>{username}</strong>,</p>
+<p>Has solicitado restablecer tu contraseña en <strong>LeonesBlogg</strong>.</p>
+<p>Para cambiarla, haz clic en este enlace:</p>
+<p><a href="{reset_link}" target="_blank">{reset_link}</a></p>
+<p>Si tú no solicitaste este cambio, puedes ignorar este correo.</p>
+<p>Saludos,<br>LeonesBlogg</p>
+"""
+
+    try:
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg["From"] = FROM_EMAIL
+        msg["To"] = to_email
+
+        msg.attach(MIMEText(text_body, "plain", "utf-8"))
+        msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
+            server.starttls()
+            server.login(SMTP_USER, SMTP_PASS)
+            server.sendmail(FROM_EMAIL, [to_email], msg.as_string())
+
+        print(f"[MAIL] Reset enviado a: {to_email}")
+
+    except Exception as e:
+        print("[MAIL] Error enviando reset:", e)
 
 
 # Rutas base
@@ -84,13 +153,45 @@ def current_user():
     row = cur.fetchone()
     return dict(row) if row else None
 
+def send_verification_email(to_email, token):
+    verify_link = f"{BASE_URL}/verify_email/{token}"
+    subject = "Confirma tu correo en LeonesBlogg"
+    body = f"""
+Hola,
+
+Para activar tu cuenta en LeonesBlogg, haz clic en el siguiente enlace:
+
+{verify_link}
+
+Si tú no solicitaste esta cuenta, ignora este mensaje.
+
+Saludos,
+LeonesBlogg
+"""
+
+    msg = MIMEText(body, "plain", "utf-8")
+    msg["Subject"] = subject
+    msg["From"] = FROM_EMAIL
+    msg["To"] = to_email
+
+    try:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
+            server.starttls()
+            server.login(SMTP_USER, SMTP_PASS)
+            server.send_message(msg)
+        print("[MAIL] Correo de verificación enviado a", to_email)
+    except Exception as e:
+        print("[MAIL] Error enviando correo:", e)
 
 def is_admin_allowed():
+    """
+    Devuelve True si el usuario logueado tiene rol 'admin'.
+    Ya no depende de la IP, para que tu panel y botones de admin
+    funcionen desde cualquier red.
+    """
     user = current_user()
-    if not user or user.get("role") != "admin":
-        return False
-    client_ip = request.remote_addr
-    return client_ip in ADMIN_IPS
+    return bool(user and user.get("role") == "admin")
+
 
 
 def is_restricted(user):
@@ -341,44 +442,180 @@ def view_post(post_id):
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
-    if request.method == "POST":
-        username = request.form["username"].strip()
-        password = request.form["password"].strip()
+    if request.method == "GET":
+        return render_template("register.html", user=current_user())
 
-        if not username or not password:
-            return render_template("register.html", error="Completa todos los campos.")
+    username = request.form.get("username", "").strip()
+    email = request.form.get("email", "").strip().lower()
+    password = request.form.get("password", "")
 
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                "INSERT INTO users (username, password_hash) VALUES (?, ?)",
-                (username, generate_password_hash(password))
-            )
-            conn.commit()
-            return redirect(url_for("login"))
-        except Exception:
-            return render_template("register.html", error="Ese usuario ya existe.")
+    if not username or not email or not password:
+        return render_template(
+            "register.html",
+            error="Todos los campos son obligatorios.",
+            user=current_user(),
+        )
 
-    return render_template("register.html")
+    cur = conn.cursor()
+
+    # ¿Usuario ya existe?
+    cur.execute("SELECT 1 FROM users WHERE username = ? OR email = ?", (username, email))
+    if cur.fetchone():
+        return render_template(
+            "register.html",
+            error="Ese usuario o correo ya está registrado.",
+            user=current_user(),
+        )
+
+    pw_hash = generate_password_hash(password)
+
+    # token de verificación
+    token = secrets.token_urlsafe(32)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    cur.execute(
+        """
+        INSERT INTO users (username, email, password_hash,
+                           email_verified, email_token, email_token_created_at)
+        VALUES (?, ?, ?, 0, ?, ?)
+        """,
+        (username, email, pw_hash, token, now_iso),
+    )
+    conn.commit()
+
+    # enviar correo
+    send_verification_email(email, token)
+
+    return render_template(
+        "register_pending.html",  # haz un template simple: "Revisa tu correo..."
+        email=email,
+        user=None,
+    )
+
+@app.get("/verify_email/<token>")
+def verify_email(token):
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, email_verified FROM users WHERE email_token = ?",
+        (token,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return "Token inválido o ya usado.", 400
+
+    if row["email_verified"]:
+        return "Tu correo ya estaba verificado. Ya puedes iniciar sesión.", 200
+
+    cur.execute(
+        "UPDATE users SET email_verified = 1, email_token = NULL WHERE id = ?",
+        (row["id"],),
+    )
+    conn.commit()
+
+    # Puedes incluso crear una notificación de "verificación OK" si quieres
+    return render_template("verify_success.html", user=current_user())
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    if request.method == "POST":
-        username = request.form["username"].strip()
-        password = request.form["password"].strip()
+    if request.method == "GET":
+        return render_template("login.html", user=current_user())
 
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM users WHERE username = ?", (username,))
-        row = cur.fetchone()
+    username_or_email = request.form.get("username", "").strip()
+    password = request.form.get("password", "")
 
-        if row and check_password_hash(row["password_hash"], password):
-            session["user_id"] = row["id"]
-            return redirect(url_for("index"))
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT * FROM users WHERE username = ? OR email = ?",
+        (username_or_email, username_or_email),
+    )
+    row = cur.fetchone()
+    if not row or not check_password_hash(row["password_hash"], password):
+        return render_template(
+            "login.html",
+            error="Usuario o contraseña incorrectos.",
+            user=current_user(),
+        )
 
-        return render_template("login.html", error="Usuario o contraseña incorrectos.")
+    # ⛔ si no ha verificado correo
+    if not row["email_verified"]:
+        return render_template(
+            "login.html",
+            error="Debes verificar tu correo antes de iniciar sesión.",
+            user=current_user(),
+        )
 
-    return render_template("login.html")
+    # aquí ya haces tu login normal
+    session["user_id"] = row["id"]
+    return redirect(url_for("index"))
+
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    u = current_user()
+    if request.method == "GET":
+        return render_template("forgot_password.html", user=u)
+
+    email = request.form.get("email", "").strip().lower()
+
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM users WHERE email = ?", (email,))
+    row = cur.fetchone()
+
+    if row:
+        user_row = dict(row)
+        token = generate_token(32)
+
+        # Borro tokens anteriores de este usuario
+        cur.execute("DELETE FROM password_resets WHERE user_id = ?", (user_row["id"],))
+        cur.execute(
+            "INSERT INTO password_resets (user_id, token) VALUES (?, ?)",
+            (user_row["id"], token),
+        )
+        conn.commit()
+
+        # Enviar correo
+        send_password_reset_email(user_row["email"], user_row["username"], token)
+
+    # Siempre mostramos el mismo mensaje (aunque el correo no exista)
+    msg = "Si el correo está registrado, te enviamos un enlace para restablecer la contraseña."
+    return render_template("forgot_password.html", user=u, message=msg)
+
+@app.route("/reset-password/<token>", methods=["GET", "POST"])
+def reset_password(token):
+    u = current_user()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM password_resets WHERE token = ?", (token,))
+    reset_row = cur.fetchone()
+
+    if not reset_row:
+        return "Link no válido o ya usado. Pide otro enlace de recuperación.", 400
+
+    reset_row = dict(reset_row)
+
+    # Validar caducidad (1 hora)
+    created_at = datetime.strptime(reset_row["created_at"], "%Y-%m-%d %H:%M:%S")
+    if datetime.utcnow() - created_at > timedelta(hours=1):
+        cur.execute("DELETE FROM password_resets WHERE id = ?", (reset_row["id"],))
+        conn.commit()
+        return "El enlace ha expirado. Vuelve a solicitar la recuperación.", 400
+
+    if request.method == "GET":
+        return render_template("reset_password.html", user=u, token=token)
+
+    # POST: cambiar contraseña
+    pwd1 = request.form.get("password", "")
+    pwd2 = request.form.get("password2", "")
+
+    if not pwd1 or pwd1 != pwd2:
+        error = "Las contraseñas no coinciden o están vacías."
+        return render_template("reset_password.html", user=u, token=token, error=error)
+
+    hashed = generate_password_hash(pwd1)
+    cur.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hashed, reset_row["user_id"]))
+    cur.execute("DELETE FROM password_resets WHERE user_id = ?", (reset_row["user_id"],))
+    conn.commit()
+
+    return redirect(url_for("login"))
 
 
 @app.route("/logout")
@@ -387,10 +624,28 @@ def logout():
     return redirect(url_for("index"))
 
 # ================== POSTS / REACCIONES / COMENTARIOS ==================
-
-
 @app.route("/posts", methods=["POST"])
 def create_post():
+    u = current_user()
+    if not u:
+        return redirect(url_for("login"))
+
+    # 🚫 BAN
+    if u.get("status") == "banned":
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({"ok": False, "error": "restricted", "type": "ban", "until": u.get("ban_until")}), 403
+        return "Estás baneado hasta: {}".format(u.get("ban_until") or "nuevo aviso"), 403
+
+    # 🤐 MUTE (no puede comentar/publicar/reaccionar)
+    if u.get("status") == "muted":
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({"ok": False, "error": "restricted", "type": "mute", "until": u.get("mute_until")}), 403
+        return "Estás silenciado hasta: {}".format(u.get("mute_until") or "nuevo aviso"), 403
+
+    # --- aquí sigue tu lógica normal ---
+    ...
+
+
     user = current_user()
     if not user:
         return redirect(url_for("login"))
@@ -445,7 +700,7 @@ def create_post():
     })
     replicate_event(event_id, "CREATE_POST", payload_json)
 
-    return redirect(url_for("profile", username=user["username"]))
+    return redirect(url_for("index"))
 
 
 @app.route("/posts/<int:post_id>/react", methods=["POST"])
@@ -456,6 +711,30 @@ def react_post(post_id):
             return jsonify({"ok": False, "error": "login required"}), 401
         return redirect(url_for("login"))
 
+    # 🔒 Verificar ban / mute por status
+    status = user.get("status")
+
+    if status == "banned":
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({
+                "ok": False,
+                "error": "restricted",
+                "type": "ban",
+                "until": user.get("ban_until")
+            }), 403
+        return "Estás baneado hasta: {}".format(user.get("ban_until") or "nuevo aviso"), 403
+
+    if status == "muted":
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({
+                "ok": False,
+                "error": "restricted",
+                "type": "mute",
+                "until": user.get("mute_until")
+            }), 403
+        return "Estás silenciado hasta: {}".format(user.get("mute_until") or "nuevo aviso"), 403
+
+    # 🔐 Restricción original (restricted_until)
     if is_restricted(user):
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
             return jsonify({"ok": False, "error": "restricted", "until": user.get("restricted_until")}), 403
@@ -510,6 +789,7 @@ def react_post(post_id):
     return redirect(url_for("index"))
 
 
+
 @app.route("/posts/<int:post_id>/comment", methods=["POST"])
 def comment_post(post_id):
     user = current_user()
@@ -518,6 +798,30 @@ def comment_post(post_id):
             return jsonify({"ok": False, "error": "login required"}), 401
         return redirect(url_for("login"))
 
+    # 🔒 Verificar ban / mute por status (si existen esas columnas)
+    status = user.get("status")
+
+    if status == "banned":
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({
+                "ok": False,
+                "error": "restricted",
+                "type": "ban",
+                "until": user.get("ban_until")
+            }), 403
+        return "Estás baneado hasta: {}".format(user.get("ban_until") or "nuevo aviso"), 403
+
+    if status == "muted":
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({
+                "ok": False,
+                "error": "restricted",
+                "type": "mute",
+                "until": user.get("mute_until")
+            }), 403
+        return "Estás silenciado hasta: {}".format(user.get("mute_until") or "nuevo aviso"), 403
+
+    # 🔐 Restricción actual que ya tenías (restricted_until)
     if is_restricted(user):
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
             return jsonify({"ok": False, "error": "restricted", "until": user.get("restricted_until")}), 403
@@ -606,6 +910,7 @@ def comment_post(post_id):
         })
 
     return redirect(url_for("index"))
+
 
 
 @app.route("/api/comments/<int:comment_id>")
@@ -766,14 +1071,18 @@ def delete_own_post(post_id):
 
 @app.route("/profile/<username>")
 def profile(username):
+    # Usuario logueado (si hay)
+    user = current_user()
+
     cur = conn.cursor()
     cur.execute("SELECT * FROM users WHERE username = ?", (username,))
     user_row = cur.fetchone()
     if not user_row:
         return "Usuario no encontrado", 404
+
     profile_user = dict(user_row)
 
-    # Posts del usuario, con username y avatar para que el template sea igual que en index
+    # ================== POSTS DEL USUARIO ==================
     cur.execute("""
         SELECT p.id, p.title, p.content, p.image_filename, p.created_at,
                u.username, u.profile_image AS user_profile_image
@@ -784,14 +1093,19 @@ def profile(username):
     """, (profile_user["id"],))
     posts = [dict(row) for row in cur.fetchall()]
 
-    # Añadimos reacciones y comentarios a cada post
+    # Reacciones y comentarios por post
     for p in posts:
+        # Reacciones
         cur.execute(
-            "SELECT reaction_type, COUNT(*) AS c FROM reactions WHERE post_id = ? GROUP BY reaction_type",
+            "SELECT reaction_type, COUNT(*) AS c "
+            "FROM reactions WHERE post_id = ? GROUP BY reaction_type",
             (p["id"],)
         )
-        p["reactions_by_type"] = {r["reaction_type"]: r["c"] for r in cur.fetchall()}
+        p["reactions_by_type"] = {
+            r["reaction_type"]: r["c"] for r in cur.fetchall()
+        }
 
+        # Comentarios
         cur.execute(
             "SELECT c.id, c.content, c.created_at, c.parent_comment_id, "
             "u.username, u.profile_image AS user_profile_image "
@@ -803,8 +1117,8 @@ def profile(username):
         )
         p["comments"] = [dict(row) for row in cur.fetchall()]
 
+    # ================== POSTS GUARDADOS (solo si es su propio perfil) ==================
     saved_posts = []
-    user = current_user()
     if user and user["id"] == profile_user["id"]:
         cur.execute("""
             SELECT p.id, p.title, p.content, p.image_filename, p.created_at,
@@ -817,15 +1131,20 @@ def profile(username):
         """, (user["id"],))
         saved_posts = [dict(row) for row in cur.fetchall()]
 
+    # ================== FLAGS PARA LA VISTA ==================
+    admin_allowed = bool(user and user.get("role") == "admin")
+    restricted = is_restricted(user) if user else False
+
     return render_template(
         "profile.html",
         profile_user=profile_user,
         posts=posts,
         saved_posts=saved_posts,
         user=user,
-        admin_allowed=is_admin_allowed(),
-        restricted=is_restricted(user)
+        admin_allowed=admin_allowed,
+        restricted=restricted,
     )
+
 
 
 @app.route("/profile/edit", methods=["GET", "POST"])
@@ -1059,20 +1378,33 @@ def admin_dashboard():
         return "No autorizado", 403
 
     cur = conn.cursor()
+
+    # Contadores
     cur.execute("SELECT COUNT(*) FROM users")
     users_count = cur.fetchone()[0]
+
     cur.execute("SELECT COUNT(*) FROM posts")
     posts_count = cur.fetchone()[0]
+
     cur.execute("SELECT COUNT(*) FROM comments")
     comments_count = cur.fetchone()[0]
+
     cur.execute("SELECT COUNT(*) FROM reports")
     reports_count = cur.fetchone()[0]
 
+    # Reportes recientes + checar si el post/comentario todavía existen
     cur.execute("""
-        SELECT r.id, r.reason, r.created_at, u.username AS reporter,
-               r.post_id, r.comment_id
+        SELECT 
+            r.id,
+            r.reason,
+            r.created_at,
+            r.post_id,
+            r.comment_id,
+            u.username AS reporter_username,
+            (SELECT COUNT(*) FROM posts  p WHERE p.id = r.post_id)     AS post_exists,
+            (SELECT COUNT(*) FROM comments c WHERE c.id = r.comment_id) AS comment_exists
         FROM reports r
-        LEFT JOIN users u ON r.reporter_user_id = u.id
+        LEFT JOIN users u ON u.id = r.reporter_user_id
         ORDER BY r.created_at DESC
         LIMIT 20
     """)
@@ -1088,6 +1420,109 @@ def admin_dashboard():
         user=current_user(),
         admin_allowed=True
     )
+
+
+from flask import abort  # si aún no lo tienes arriba
+
+@app.post("/admin/reports/clear")
+def admin_clear_reports():
+    user = current_user()
+    if not user or not is_admin_allowed():
+        abort(403)
+
+    cur = conn.cursor()
+    cur.execute("DELETE FROM reports")
+    conn.commit()
+
+    return redirect(url_for("admin_dashboard"))
+
+import json
+
+def require_admin(user):
+    return user and user.get("role") == "admin"  # adapta a tu sistema
+
+@app.post("/admin/users/<int:user_id>/punish")
+def admin_punish_user(user_id):
+    admin = current_user()
+    if not admin or admin.get("role") != "admin":
+        abort(403)
+
+    action = request.form.get("action")
+    reason = (request.form.get("reason") or "").strip() or "Incumplimiento de reglas"
+    minutes_raw = (request.form.get("minutes") or "").strip()
+    minutes = int(minutes_raw) if minutes_raw.isdigit() else 0
+
+    now = datetime.now(UTC)
+    until = None
+    if minutes > 0:
+        until = (now + timedelta(minutes=minutes)).isoformat()
+
+    cur = conn.cursor()
+
+    # Obtenemos username para redirigir luego al perfil
+    cur.execute("SELECT username FROM users WHERE id = ?", (user_id,))
+    row = cur.fetchone()
+    username = row["username"] if row else None
+
+    # ---- aplicar castigo según acción ----
+    if action == "mute":
+        cur.execute(
+            "UPDATE users SET status='muted', mute_until=?, last_strike_reason=? WHERE id=?",
+            (until, reason, user_id)
+        )
+        create_notification(user_id, "punish_mute", {
+            "by_admin": admin["username"],
+            "reason": reason,
+            "until": until
+        })
+
+    elif action == "ban":
+        cur.execute(
+            "UPDATE users SET status='banned', ban_until=?, last_strike_reason=? WHERE id=?",
+            (until, reason, user_id)
+        )
+        create_notification(user_id, "punish_ban", {
+            "by_admin": admin["username"],
+            "reason": reason,
+            "until": until
+        })
+
+    elif action == "strike":
+        cur.execute(
+            """
+            UPDATE users
+            SET strike_count = COALESCE(strike_count, 0) + 1,
+                last_strike_reason = ?
+            WHERE id = ?
+            """,
+            (reason, user_id)
+        )
+        create_notification(user_id, "punish_strike", {
+            "by_admin": admin["username"],
+            "reason": reason
+        })
+
+    elif action == "clear":
+        cur.execute(
+            """
+            UPDATE users
+            SET status='normal',
+                mute_until=NULL,
+                ban_until=NULL,
+                last_strike_reason=NULL
+            WHERE id=?
+            """,
+            (user_id,)
+        )
+
+    conn.commit()
+
+    # Redirigimos al perfil del usuario castigado
+    if username:
+        return redirect(url_for("profile", username=username))
+    return redirect(url_for("admin_dashboard"))
+
+
 
 
 @app.route("/api/notifications/new")
@@ -1197,26 +1632,67 @@ def reactions_summary():
     return jsonify(result)
 
 
-@app.route("/notifications")
+@app.get("/notifications")
 def notifications_view():
     user = current_user()
     if not user:
         return redirect(url_for("login"))
 
     cur = conn.cursor()
-    cur.execute("""
-        SELECT *
+    cur.execute(
+        """
+        SELECT id, user_id, type, data, created_at, read
         FROM notifications
         WHERE user_id = ?
         ORDER BY created_at DESC
-    """, (user["id"],))
-    notifications = [dict(row) for row in cur.fetchall()]
+        """,
+        (user["id"],),
+    )
+    rows = cur.fetchall()
 
-    return render_template("notifications.html", notifications=notifications, user=user)
+    notifications = []
+    for r in rows:
+        raw = r["data"]
+        try:
+            data = json.loads(raw) if raw else {}
+        except Exception:
+            data = {}
 
+        notifications.append(
+            {
+                "id": r["id"],
+                "user_id": r["user_id"],
+                "type": r["type"],
+                "data": data,
+                "created_at": r["created_at"],
+                "read": r["read"],
+            }
+        )
+
+    return render_template(
+        "notifications.html",
+        notifications=notifications,
+        user=user,
+        admin_allowed=is_admin_allowed(),
+        restricted=is_restricted(user),
+    )
+@app.post("/notifications/delete/<int:notif_id>")
+def delete_notification(notif_id):
+    user = current_user()
+    if not user:
+        return redirect(url_for("login"))
+
+    cur = conn.cursor()
+    cur.execute(
+        "DELETE FROM notifications WHERE id = ? AND user_id = ?",
+        (notif_id, user["id"])
+    )
+    conn.commit()
+
+    return redirect(url_for("notifications_view"))
 
 # ================== MAIN ==================
 
 if __name__ == "__main__":
-    # Para desarrollo local (Render usará gunicorn, no esto)
-    app.run(host="0.0.0.0", port=5000)
+    import os
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

@@ -1,6 +1,63 @@
 {% extends "base.html" %}
 {% block content %}
 
+{# =============== BANNER DE ESTADO (mute / ban) =============== #}
+{% if profile_user.status != 'normal' %}
+<div class="user-status-banner user-status-{{ profile_user.status }}">
+    {% if profile_user.status == 'muted' %}
+        🔈 Usuario silenciado
+        {% if profile_user.mute_until %} hasta {{ profile_user.mute_until }}{% endif %}
+        <br>
+        Motivo: {{ profile_user.last_strike_reason or "No especificado" }}
+    {% elif profile_user.status == 'banned' %}
+        🚫 Usuario baneado
+        {% if profile_user.ban_until %} hasta {{ profile_user.ban_until }}{% endif %}
+        <br>
+        Motivo: {{ profile_user.last_strike_reason or "No especificado" }}
+    {% endif %}
+</div>
+{% endif %}
+
+{# =============== STRIKES ACUMULADOS =============== #}
+{% if profile_user.strike_count and profile_user.strike_count > 0 %}
+<p class="user-strikes">
+    ⚠ Strikes acumulados: {{ profile_user.strike_count }}
+</p>
+{% endif %}
+
+{# =============== ACCIONES DE ADMIN (castigos) =============== #}
+{% if user and admin_allowed and user.id != profile_user.id %}
+<div class="admin-punish-box">
+    <h3>Acciones de administrador</h3>
+
+    <form method="post"
+          action="{{ url_for('admin_punish_user', user_id=profile_user.id) }}"
+          class="admin-punish-form">
+        <label>
+            Tipo de acción:
+            <select name="action" required>
+                <option value="mute">Silenciar (mute)</option>
+                <option value="ban">Banear</option>
+                <option value="strike">Agregar strike</option>
+                <option value="clear">Quitar castigos</option>
+            </select>
+        </label>
+
+        <label>
+            Minutos (para mute/ban):
+            <input type="number" name="minutes" min="0" placeholder="Ej. 30">
+        </label>
+
+        <label>
+            Motivo:
+            <textarea name="reason" rows="2" placeholder="Motivo del castigo"></textarea>
+        </label>
+
+        <button type="submit">Aplicar acción</button>
+    </form>
+</div>
+{% endif %}
+
 <!-- =============== CABECERA DEL PERFIL =============== -->
 <section class="card profile-header">
     <div class="profile-header-main">

@@ -7,7 +7,6 @@
 
 <h1>Panel de administración</h1>
 
-
 <section class="admin-stats">
     <div class="card stat-card">
         <h2>Usuarios</h2>
@@ -30,6 +29,16 @@
 <h2>Reportes recientes</h2>
 
 <div class="card">
+    <div style="display:flex; justify-content:flex-end; margin-bottom:0.5rem;">
+        <form method="post"
+              action="{{ url_for('admin_clear_reports') }}"
+              onsubmit="return confirm('¿Borrar TODO el historial de reportes?');">
+            <button type="submit" class="btn-danger-sm">
+                Vaciar historial de reportes
+            </button>
+        </form>
+    </div>
+
     <table class="reports-table">
         <thead>
             <tr>
@@ -45,7 +54,7 @@
         {% for r in reports %}
             <tr>
                 <td>{{ r.id }}</td>
-                <td>{{ r.reporter or "Desconocido" }}</td>
+                <td>{{ r.reporter_username or "Desconocido" }}</td>
                 <td>{{ r.reason }}</td>
                 <td>{{ r.created_at }}</td>
                 <td>
@@ -58,9 +67,12 @@
                     {% endif %}
                 </td>
                 <td>
+                    {# --- Acciones según exista o no --- #}
                     {% if r.post_id %}
                         {% if r.post_exists %}
-                            <a href="{{ url_for('view_post', post_id=r.post_id) }}">Ver publicación</a>
+                            <a href="{{ url_for('view_post', post_id=r.post_id) }}">
+                                Ver publicación
+                            </a>
                         {% else %}
                             <span class="tag tag-muted">Publicación eliminada</span>
                         {% endif %}
@@ -68,9 +80,14 @@
 
                     {% if r.comment_id %}
                         {% if r.comment_exists and r.post_id %}
-                            <a href="{{ url_for('view_post', post_id=r.post_id) }}#comment-{{ r.comment_id }}">
-                                Ver comentario
-                            </a>
+                            {% if r.post_exists %}
+                                &nbsp;·&nbsp;
+                                <a href="{{ url_for('view_post', post_id=r.post_id) }}#comment-{{ r.comment_id }}">
+                                    Ver comentario
+                                </a>
+                            {% else %}
+                                <span class="tag tag-muted">Comentario (post eliminado)</span>
+                            {% endif %}
                         {% else %}
                             <span class="tag tag-muted">Comentario eliminado</span>
                         {% endif %}
