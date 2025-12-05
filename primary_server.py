@@ -30,8 +30,8 @@ SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
 SMTP_USER = os.environ.get("SMTP_USER", "LeonesBlogg@gmail.com")
 SMTP_PASS = os.environ.get("SMTP_PASS", "zspbehuhmbatucol")
 FROM_EMAIL = SMTP_USER
-BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:5000")
-# en producción pones tu dominio
+BASE_URL = os.environ.get("BASE_URL", "https://leonesbloggfinal.onrender.com")
+
 def generate_token(n=32):
     """Token seguro para links (también lo puedes usar para verificación)."""
     return secrets.token_urlsafe(n)
@@ -1694,5 +1694,4 @@ def delete_notification(notif_id):
 # ================== MAIN ==================
 
 if __name__ == "__main__":
-    import os
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+    pass
